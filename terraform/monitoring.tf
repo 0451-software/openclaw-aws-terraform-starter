@@ -3,8 +3,15 @@
 # ---------------------------------------------------------------------------
 
 # SNS Topic for alerts
+# SSE via the AWS-managed SNS key — no extra key cost, no key policy to manage,
+# and message bodies are encrypted at rest. A CMK would add a fixed monthly key
+# cost for an alert topic (equivalent to AVD-AWS-0132; tfsec only resolves the
+# legacy check ID for this rule).
+#tfsec:ignore:aws-sns-topic-encryption-use-cmk
 resource "aws_sns_topic" "alerts" {
-  name = "${var.project_name}-alerts"
+  name              = "${var.project_name}-alerts"
+  kms_master_key_id = "alias/aws/sns"
+
   tags = {
     Name    = "${var.project_name}-alerts"
     Project = "openclaw"
@@ -164,26 +171,29 @@ resource "aws_cloudwatch_metric_alarm" "network_out_anomaly" {
   }
 }
 
-# Backup failure alarm — fires if the backup script fails or the S3 upload does not occur.
-# Uses S3 prefix metric: fires when the NumberOfObjects in the backups/ prefix is
-# less than 1 for 25+ minutes (5-min period × 1 eval). The backup script writes to
-# s3://<bucket>/backups/<timestamp>.tar.gz; if that file is missing, the alarm fires.
+# Backup freshness alarm.
+# Replaces the previous AWS/S3 NumberOfObjects alarm: NumberOfObjects is a DAILY
+# storage metric, so a 300s-period alarm with treat_missing_data=breaching sat in
+# ALARM almost all day and still could not detect a failed backup while older
+# objects remained in the bucket. Instead the backup script publishes
+# OpenClaw/Backup BackupSucceeded=1 only after a successful upload; 26 missing
+# hourly periods (a 26-hour grace window over a daily 03:00 UTC job) means no
+# backup has succeeded and the alarm fires.
 resource "aws_cloudwatch_metric_alarm" "backup_failure" {
   alarm_name          = "${var.project_name}-backup-missing"
+  namespace           = "OpenClaw/Backup"
+  metric_name         = "BackupSucceeded"
+  statistic           = "Maximum"
+  period              = 3600
+  evaluation_periods  = 26
   comparison_operator = "LessThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "NumberOfObjects"
-  namespace           = "AWS/S3"
-  period              = 300
-  statistic           = "Average"
   threshold           = 1
-  alarm_description   = "No backup objects found in s3://${aws_s3_bucket.openclaw_backups.id}/backups/ — backup may have failed or timer did not fire"
+  treat_missing_data  = "breaching"
+  alarm_description   = "No successful OpenClaw backup within the 26-hour grace window (daily 03:00 UTC job) — backup may be failing or the timer did not fire"
   alarm_actions       = [aws_sns_topic.alerts.arn]
   ok_actions          = [aws_sns_topic.alerts.arn]
-  treat_missing_data  = "breaching"
   dimensions = {
-    BucketName = aws_s3_bucket.openclaw_backups.id
-    MetricType = "NumberOfObjects"
+    Deployment = "${var.project_name}-${var.name_suffix}"
   }
   tags = {
     Project = "openclaw"
