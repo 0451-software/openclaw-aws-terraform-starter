@@ -1,5 +1,5 @@
-# VENDORED COPY of 0451-software/reusable-workflows/.github/workflows/terraform-apply.yml@v1
-# Source SHA at vendoring time: 3ae595435ed80af1bc44bf654189fc66d4e50b28
+# VENDORED COPY of 0451-software/reusable-workflows/.github/workflows/terraform-apply.yml@v2.0.12
+# Source SHA at vendoring time: 7d3707e2746a2707835b28cfe76322e9302ed36c
 #
 # This file is a vendored snapshot of the upstream reusable workflow. It was copied into
 # the caller repo because 0451-software/reusable-workflows is PRIVATE, and this caller
