@@ -1,6 +1,5 @@
 # Terraform state & sensitive files
 .terraform/
-.terraform.lock.hcl
 *.tfstate
 *.tfstate.backup
 *.tfplan

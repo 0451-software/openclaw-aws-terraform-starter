@@ -1,0 +1,156 @@
+# VENDORED COPY of 0451-software/reusable-workflows/.github/workflows/terraform-lint.yml@v2.0.12
+# Source SHA at vendoring time: 7d3707e2746a2707835b28cfe76322e9302ed36c
+#
+# This file is a vendored snapshot of the upstream reusable workflow. It was copied into
+# the caller repo because 0451-software/reusable-workflows is PRIVATE, and this caller
+# repo (openclaw-aws-terraform-starter) is PUBLIC. GitHub Actions does not let a public
+# caller resolve a reusable workflow hosted in a private repo; the run schedules 0 jobs
+# and fails with "workflow was not found". Vendoring into the public repo own
+# .github/workflows/ tree and calling it via uses: ./.github/workflows/_reusable-terraform-lint.yml
+# resolves this cleanly.
+#
+# When reusable-workflows upstream changes, re-vendor by copying the new version and
+# bumping the source SHA note above.
+# Terraform Lint (Reusable).
+#
+# Design contract: docs/design/reusable-workflow-api.md §4.1.
+#
+# Run three gates against the caller's working_directory:
+#
+#   1. fmt      — `terraform fmt -check -recursive`
+#   2. tflint   — `terraform-linters/setup-tflint@v6.3.1` + `tflint -f compact`,
+#                 skipped with a notice when the repo has not opted in
+#                 (no `.tflint.hcl` at working_directory).
+#   3. tfsec    — `aquasecurity/tfsec-action@v1.0.3`, `soft_fail: false`
+#                 so violations fail the gate.
+#
+# Each gate exposes a `*_result` workflow output (success / failure /
+# skipped / cancelled) so callers can reason about the family as a
+# whole or pass the verdict downstream.
+#
+# Pinning notes (per the skill's third-party action pitfall):
+#   - `terraform-linters/setup-tflint` is pinned to `@v6.3.1` — the
+#     exact tag returned by `git ls-remote --tags` (no floating
+#     `@v6`/`@v6.x`).
+#   - `aquasecurity/tfsec-action` is pinned to `@v1.0.3` — that repo
+#     only publishes v1.0.x (v1.0.0..v1.0.3); do NOT use a higher tag
+#     without re-checking `git ls-remote --tags` first.
+#
+# USAGE (caller):
+#
+#   jobs:
+#     lint:
+#       uses: 0451-software/reusable-workflows/.github/workflows/terraform-lint.yml@v1
+#       with:
+#         working_directory: terraform
+#         terraform_version: "~1.6"
+
+name: Terraform Lint (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      working_directory:
+        description: Directory containing Terraform configuration.
+        type: string
+        default: "terraform"
+      terraform_version:
+        description: Terraform version constraint (passed to setup-terraform).
+        type: string
+        default: "~1.6"
+      fmt_check_enabled:
+        description: Run `terraform fmt -check -recursive`.
+        type: boolean
+        default: true
+      tflint_enabled:
+        description: Run the tflint gate.
+        type: boolean
+        default: true
+      tfsec_enabled:
+        description: Run the tfsec gate.
+        type: boolean
+        default: true
+    outputs:
+      # `jobs.<job_id>.result` is documented for `on.workflow_call.outputs.*.value`
+      # but actionlint's type model does not implement it. Suppress with
+      # `actionlint -ignore 'property "result" is not defined in object type'`.
+      fmt_result:
+        description: Result of the fmt gate.
+        value: ${{ jobs.fmt.result }}
+      tflint_result:
+        description: Result of the tflint gate.
+        value: ${{ jobs.tflint.result }}
+      tfsec_result:
+        description: Result of the tfsec gate.
+        value: ${{ jobs.tfsec.result }}
+
+permissions:
+  contents: read
+
+jobs:
+  fmt:
+    name: terraform fmt
+    runs-on: ubuntu-latest
+    if: inputs.fmt_check_enabled
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ inputs.terraform_version }}
+          terraform_wrapper: false
+      # Real gate. `terraform fmt -check -recursive` exits non-zero
+      # when any .tf file under the working_directory diverges from
+      # `terraform fmt`'s canonical formatting, so this produces a real
+      # PASS / FAIL signal — replacing the previous `::notice::` stub.
+      - name: terraform fmt -check -recursive
+        working-directory: ${{ inputs.working_directory }}
+        run: terraform fmt -check -recursive
+
+  tflint:
+    name: tflint
+    runs-on: ubuntu-latest
+    if: inputs.tflint_enabled
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ inputs.terraform_version }}
+          terraform_wrapper: false
+      # Pinned to the latest exact tag (see header note). The setup-tflint
+      # action installs the binary into PATH, so subsequent steps just
+      # call `tflint` directly.
+      - name: Setup tflint
+        uses: terraform-linters/setup-tflint@v6.3.1
+      # Guard the run on `.tflint.hcl` presence: if a repo has not
+      # opted in (no config), we skip the gate with a notice instead
+      # of running `tflint` against a default config that would flag
+      # nothing useful. Repos that HAVE opted in get the real gate.
+      - name: tflint
+        working-directory: ${{ inputs.working_directory }}
+        run: |
+          if [ -f .tflint.hcl ]; then
+            tflint --init
+            tflint -f compact
+          else
+            echo "::notice::no .tflint.hcl in ${PWD} — tflint gate skipped (repo has not opted in)"
+          fi
+
+  tfsec:
+    name: tfsec
+    runs-on: ubuntu-latest
+    if: inputs.tfsec_enabled
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      # Pinned to the latest exact tag (see header note). `soft_fail: false`
+      # is the explicit form of the action's default — leaving it set so
+      # future maintainers don't have to guess the verdict semantics.
+      - name: tfsec
+        uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          working_directory: ${{ inputs.working_directory }}
+          soft_fail: false
