@@ -10,4 +10,4 @@ project_name            = "openclaw"
 name_suffix             = "abc123" # replace with a short unique string (e.g. your initials + 2 digits)
 budget_alert_email      = "your-email@example.com"
 budget_limit_usd        = 25
-openclaw_ssh_public_key = "ssh-rsa AAAA..." # contents of ~/.ssh/openclaw-ssh.pub
+openclaw_ssh_public_key = "" # optional — leave empty to create no extra key pair; key_name grants SSH

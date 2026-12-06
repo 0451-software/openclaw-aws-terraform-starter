@@ -6,7 +6,7 @@ Terraform + GitHub Actions for deploying [OpenClaw](https://github.com/openclaw/
 
 ## Prerequisites
 
-- AWS account with permissions for EC2, VPC, EIP, S3, DynamoDB, Route 53, and Budgets
+- AWS account with permissions for EC2, VPC, EIP, S3, DynamoDB, Route 53, IAM, CloudWatch, SNS, and Budgets
 - An existing EC2 key pair for SSH access
 - A Route 53 hosted zone for your domain
 - Terraform ≥ 1.6 (for the local bootstrap step only)
@@ -24,26 +24,38 @@ terraform apply -var="name_suffix=YOUR_SUFFIX"
 # YOUR_SUFFIX: short unique string, e.g. initials + 2 digits (gs08)
 ```
 
+This step creates the state bucket and the lock table. Both resources are protection-enabled.
+
 ### 2. Configure GitHub Actions
+
+The workflows use GitHub OIDC. They assume an IAM role and never store long-lived AWS access keys.
 
 Add these secrets to your fork (**Settings → Secrets and variables → Actions**):
 
 | Secret | Value |
 |--------|-------|
-| `AWS_ACCESS_KEY_ID` | IAM access key |
-| `AWS_SECRET_ACCESS_KEY` | IAM secret key |
-| `AWS_REGION` | e.g. `us-east-2` |
-| `NAME_SUFFIX` | Must match your bootstrap suffix |
-| `OPERATOR_IP` | Your public IP in CIDR, e.g. `1.2.3.4/32` |
-| `EC2_KEY_NAME` | Name of an existing EC2 key pair |
-| `OPENCLAW_DOMAIN` | e.g. `openclaw.example.com` |
-| `HOSTED_ZONE_NAME` | Route 53 hosted zone, e.g. `example.com` |
-| `BUDGET_ALERT_EMAIL` | Email for cost alert notifications |
-| `OPENCLAW_SSH_PUBLIC_KEY` | Contents of your public key file, e.g. `~/.ssh/openclaw-ssh.pub` |
+| `AWS_ROLE_ARN` | IAM role ARN for OIDC (required) |
+| `AWS_REGION` | AWS region, e.g. `us-east-2` (optional) |
+| `NAME_SUFFIX` | Must match your bootstrap suffix (optional) |
+| `OPERATOR_IP` | Your public IP in CIDR, e.g. `1.2.3.4/32` (optional) |
+| `EC2_KEY_NAME` | Name of an existing EC2 key pair (optional) |
+| `OPENCLAW_DOMAIN` | Domain for OpenClaw, e.g. `openclaw.example.com` (optional) |
+| `HOSTED_ZONE_NAME` | Route 53 hosted zone, e.g. `example.com` (optional) |
+| `BUDGET_ALERT_EMAIL` | Email for cost alerts (optional) |
 
-Then create a **`production`** environment (**Settings → Environments → New environment**) and configure it to require manual approval before the apply workflow runs.
+The workflow passes each optional secret to Terraform only when you set it. Terraform still requires values for `my_ip`, `key_name`, `domain`, `hosted_zone_name`, and `budget_alert_email`.
 
-Push or open a PR to `main` — the plan workflow runs on PRs, apply runs on merge (with manual approval gate).
+The IAM role needs a trust policy for the GitHub OIDC provider. Set these trust values:
+
+- Principal: `token.actions.githubusercontent.com`
+- Action: `sts:AssumeRoleWithWebIdentity`
+- Condition: allow `repo:<owner>/<repo>:ref:refs/heads/main` and `repo:<owner>/<repo>:pull_request`
+
+Replace `<owner>/<repo>` with your fork. The plan job runs on pull requests and needs the `pull_request` condition. The apply job runs on `main`.
+
+Create a **`production`** environment in your fork (**Settings → Environments → New environment**). The apply workflow runs in this environment. Add required reviewers to the environment if you want manual approval.
+
+Open a pull request to `main`. The plan workflow posts the plan as a comment. Apply runs on push to `main`.
 
 ### 3. Onboard OpenClaw
 
@@ -54,7 +66,34 @@ ssh -i ~/.ssh/<your-key>.pem openclaw@<elastic-ip>
 openclaw onboard
 ```
 
+`<your-key>` is the key pair named by `key_name`.
+
 ---
+
+## CI
+
+The repository has three GitHub Actions workflows:
+
+| Workflow | Trigger | AWS credentials |
+|----------|---------|-----------------|
+| Terraform Lint | Pull requests and pushes that touch `terraform/**` | None |
+| Terraform Plan | Pull requests that touch `terraform/**` | `AWS_ROLE_ARN` (OIDC) |
+| Terraform Apply | Push to `main` for Terraform changes, or manual dispatch with `confirm=apply` | `AWS_ROLE_ARN` (OIDC) |
+
+Terraform Lint runs `terraform fmt -check -recursive`, `tflint`, and `tfsec` on `terraform/` and `terraform/bootstrap/`. It also runs `shellcheck` on `terraform/user_data.sh`.
+
+Terraform Plan posts the plan as a pull request comment. Terraform Apply runs in the `production` environment.
+
+Contributors can reproduce every lint gate locally without AWS credentials:
+
+```bash
+terraform fmt -check -recursive
+(cd terraform && terraform init -backend=false && terraform validate)
+(cd terraform/bootstrap && terraform init -backend=false && terraform validate)
+(cd terraform && tflint)
+tfsec terraform
+shellcheck -s bash terraform/user_data.sh
+```
 
 ## Architecture
 
@@ -84,32 +123,37 @@ AWS Security Group
 | `region` | AWS region | `us-east-2` |
 | `instance_type` | EC2 instance type | `t3.small` |
 | `my_ip` | Your IP in CIDR — SSH allowlist | _(required)_ |
-| `key_name` | Name of existing EC2 key pair | _(required)_ |
+| `key_name` | Name of existing EC2 key pair that grants SSH | _(required)_ |
 | `domain` | Domain/subdomain for OpenClaw | _(required)_ |
 | `hosted_zone_name` | Route 53 hosted zone name | _(required)_ |
 | `budget_alert_email` | Email for monthly cost alerts | _(required)_ |
 | `budget_limit_usd` | Monthly budget threshold in USD | `25` |
-| `openclaw_ssh_public_key` | Public key contents for the `openclaw-ssh` key pair | _(required)_ |
+| `openclaw_ssh_public_key` | Optional public key for an extra `openclaw-ssh` key pair | `""` |
+
+When `openclaw_ssh_public_key` is empty, Terraform creates no extra key pair. The key pair named by `key_name` grants SSH access.
 
 ## Security
 
+- No long-lived AWS credentials in CI. The workflows use GitHub OIDC.
 - SSH: key-only, root login disabled, max 3 auth tries
-- EC2 Security Group: SSH restricted to operator IP
+- EC2 Security Group: SSH and HTTPS restricted to the operator IP; HTTP open for the ACME challenge
 - fail2ban: SSH jail (5 retries, 1-hour ban)
 - UFW: default deny, only 22/80/443 open
-- IMDSv2 enforced
+- IMDSv2 enforced with hop limit 1
 - EBS encrypted at rest, Terraform state encrypted in S3
+- S3 backups encrypted at rest with SSE-S3 (AES256); public access fully blocked
+- SNS alerts topic encrypted with `alias/aws/sns`
 
 ## Updating OpenClaw
 
-To update OpenClaw to the latest version, SSH onto the instance and run:
+To update OpenClaw, SSH onto the instance and run:
 
 ```bash
 ssh -i ~/.ssh/<your-key>.pem openclaw@<elastic-ip>
 openclaw update
 ```
 
-If a new version of the terraform config is needed (e.g. new instance type or security group rules), push changes to `main` and the apply workflow will update the infrastructure.
+If the Terraform config needs a change (e.g. new instance type or security group rule), push the change to `main`. The apply workflow updates the infrastructure.
 
 ## Restoring from Backup
 
@@ -129,29 +173,47 @@ sudo systemctl restart openclaw
 
 ## Backup System
 
-OpenClaw automatically backs up its config to S3 daily at 03:00 UTC via a systemd timer (`openclaw-backup.timer`). The timer runs as the `openclaw` user and uploads a `.tar.gz` archive (excluding secrets, logs, media, and workspace) to `s3://<project-name>-backups-<name_suffix>/backups/`. Backups expire after 30 days (S3 lifecycle rule).
+OpenClaw backs up its config to S3 daily at 03:00 UTC. A systemd timer (`openclaw-backup.timer`) runs the backup script as the `openclaw` user. The script uploads a `.tar.gz` archive to `s3://<project-name>-backups-<name_suffix>/backups/`. The archive excludes secrets, logs, media, and workspace.
 
-Monitor backup health via the CloudWatch alarm `openclaw-backup-missing`. It fires if the S3 bucket shows zero backup objects, which indicates the backup script or timer failed.
+The bucket uses SSE-S3 (AES256) default encryption, blocks all public access, and enforces object ownership. The lifecycle policy expires current objects after 30 days and noncurrent versions after 30 days. Versioning stays enabled.
+
+**Monitor backup health.** The backup script publishes `BackupSucceeded=1` to the `OpenClaw/Backup` namespace with dimension `Deployment=<project_name>-<name_suffix>`. It publishes the metric only after a successful S3 upload. The alarm `openclaw-backup-missing` fires when that metric is absent for 26 consecutive hours. The alarm uses a 3600-second period and 26 evaluations, with `treat_missing_data=breaching`.
+
+The 26-hour window gives the daily job about a 2-hour margin past its 03:00 UTC run. If the timer dies or the script fails, the alarm fires about 26 hours after the last successful upload.
+
+## Root access
+
+The `openclaw` account has no general sudo access. It has a scoped passwordless sudoers entry for these commands only:
+
+```bash
+sudo systemctl restart openclaw
+sudo systemctl status openclaw
+sudo systemctl restart caddy
+sudo systemctl status caddy
+sudo journalctl -u openclaw
+```
+
+For any other root task, open an SSM Session Manager shell or the EC2 serial console, then run `sudo -i`.
 
 ## Troubleshooting
 
 ### SSH access denied
 
-- Verify your public IP hasn't changed (check [ifconfig.me](https://ifconfig.me))
-- Confirm the `OPERATOR_IP` secret in GitHub Actions matches your current IP in CIDR notation (e.g. `1.2.3.4/32`)
+- Verify your public IP has not changed (check [ifconfig.me](https://ifconfig.me))
+- Confirm the `OPERATOR_IP` secret matches your current IP in CIDR notation (e.g. `1.2.3.4/32`)
 - Ensure the security group allows port 22 from your IP
 
 ### OpenClaw not reachable after instance start
 
 - Check that the Route 53 A record points to the correct Elastic IP
-- Verify Caddy is running: `sudo systemctl status caddy`
-- Verify OpenClaw is running: `sudo systemctl status openclaw`
-- Check Caddy logs: `tail -f /var/log/caddy/access.log`
-- Check OpenClaw logs: `journalctl -u openclaw`
+- Check Caddy status: `sudo systemctl status caddy`
+- Check OpenClaw status: `sudo systemctl status openclaw`
+- Check Caddy logs: open a root shell (see [Root access](#root-access)) and run `tail -f /var/log/caddy/access.log`
+- Check OpenClaw logs: `sudo journalctl -u openclaw`
 
 ### CloudWatch alarms not firing
 
-- Ensure the CloudWatch Agent is running: `sudo systemctl status amazon-cloudwatch-agent`
+- Open a root shell (see [Root access](#root-access)) and run `systemctl status amazon-cloudwatch-agent`
 - Verify the agent config: `cat /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json`
 - Test metric submission manually: `aws cloudwatch put-metric-data --namespace CWAgent --metric-name mem_used_percent --value 50 --dimensions InstanceId=<instance-id>`
 
@@ -160,13 +222,15 @@ Monitor backup health via the CloudWatch alarm `openclaw-backup-missing`. It fir
 - Verify the IAM instance profile has S3 permissions (checked in the `openclaw-s3-backups` policy)
 - Run the backup script manually to see error output: `/home/openclaw/bin/openclaw-backup.sh`
 - Ensure the S3 bucket exists and the instance can reach it: `aws s3 ls s3://<project-name>-backups-<name_suffix>/`
-- Check the systemd timer: `sudo -u openclaw XDG_RUNTIME_DIR=/run/user/$(id -u openclaw) systemctl --user list-timers`
+- Check the systemd timer: `XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user list-timers`
 
 ### Terraform plan/apply fails in CI
 
 - Verify `NAME_SUFFIX` matches the suffix used during bootstrap
-- Confirm AWS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`) are still valid
-- Check that the S3 bucket and DynamoDB table still exist (they have `prevent_destroy` so they survive `terraform destroy`)
+- Confirm `AWS_ROLE_ARN` holds a valid OIDC role ARN
+- Confirm the role trust policy allows `token.actions.githubusercontent.com` for your repository and branch
+- Confirm the `production` environment exists and the apply job can use it
+- Check that the bootstrap state bucket and lock table still exist. Both are protection-enabled.
 
 ## Teardown
 
@@ -175,4 +239,4 @@ cd terraform/
 terraform destroy -var-file=terraform.tfvars
 ```
 
-The bootstrap S3 bucket and DynamoDB table have `prevent_destroy = true`. To remove them, run `terraform destroy` inside `terraform/bootstrap/` separately.
+The state bucket and the lock table are protection-enabled (`prevent_destroy = true`). To remove them, delete the `lifecycle` block in `terraform/bootstrap/main.tf`, then run `terraform destroy` inside `terraform/bootstrap/`.
