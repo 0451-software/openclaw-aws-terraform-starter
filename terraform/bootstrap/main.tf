@@ -28,6 +28,12 @@ variable "project_name" {
 variable "name_suffix" {
   description = "Short unique suffix to avoid S3 bucket name collisions (e.g. your initials + 2 digits)"
   type        = string
+  validation {
+    # S3 bucket naming rules, matching terraform/variables.tf so both roots
+    # reject the same input with the same message.
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$", var.name_suffix))
+    error_message = "name_suffix must follow S3 bucket naming rules: lowercase letters, digits, and hyphens only, 3-30 characters, starting and ending with a letter or digit."
+  }
 }
 
 variable "bucket_name" {

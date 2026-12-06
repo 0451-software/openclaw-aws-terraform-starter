@@ -378,6 +378,14 @@ resource "aws_iam_instance_profile" "openclaw_ec2" {
 # SSH Key Pair — optional extra key
 # ---------------------------------------------------------------------------
 
+# The resource gained `count`, which changes its address to openclaw_ssh[0].
+# Without this block an existing deployment would plan a destroy+create of a
+# region-unique key pair; with it, Terraform re-addresses the resource in state.
+moved {
+  from = aws_key_pair.openclaw_ssh
+  to   = aws_key_pair.openclaw_ssh[0]
+}
+
 # Optional extra key pair, imported from an existing key when
 # openclaw_ssh_public_key is set in your tfvars file (content of your public key
 # file, e.g. ~/.ssh/openclaw-ssh.pub). `key_name` — the instance key pair — is

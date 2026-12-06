@@ -33,7 +33,10 @@ echo "==> Creating $OPENCLAW_USER user"
 if ! id "$OPENCLAW_USER" &>/dev/null; then
   useradd -m -s /bin/bash "$OPENCLAW_USER"
 fi
-usermod -aG sudo "$OPENCLAW_USER"
+# No `usermod -aG sudo`: the account must not be in the sudo group, because
+# %sudo is granted ALL in the stock sudoers file. The installer gets its root
+# rights from the scoped NOPASSWD file below, which step 9 replaces with an
+# allowlist of the operational commands.
 # Grant passwordless sudo so the openclaw installer can run sudo without a TTY
 echo "$OPENCLAW_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/openclaw
 chmod 440 /etc/sudoers.d/openclaw
@@ -254,7 +257,8 @@ cat > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<'CW_CO
         "measurement": ["disk_used_percent"],
         "metrics_collection_interval": 60,
         "resources": ["/"],
-        "ignore_file_system_types": ["sysfs", "devtmpfs"]
+        "ignore_file_system_types": ["sysfs", "devtmpfs"],
+        "drop_device": true
       },
       "mem": {
         "measurement": ["mem_used_percent"],
@@ -286,6 +290,10 @@ cat > "$OPENCLAW_HOME/bin/openclaw-backup.sh" <<'BACKUP_SCRIPT'
 # openclaw-backup.sh — back up OpenClaw config to S3
 # Auth via EC2 IAM instance profile (no keys needed)
 # Excludes: openclaw.json (secrets), logs/, media/, workspace/ (git-tracked)
+# Exclude patterns match the archive MEMBER names, not the absolute source
+# paths, because -C makes the members relative to /home/openclaw. An absolute
+# pattern such as /home/openclaw/.openclaw/openclaw.json matches nothing and
+# silently uploads the secrets file.
 
 set -euo pipefail
 
@@ -298,10 +306,10 @@ ARCHIVE="/tmp/openclaw-backup-$${TIMESTAMP}.tar.gz"
 echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Starting OpenClaw backup..."
 
 tar -czf "$ARCHIVE" \
-  --exclude="$OPENCLAW_DIR/openclaw.json" \
-  --exclude="$OPENCLAW_DIR/logs" \
-  --exclude="$OPENCLAW_DIR/media" \
-  --exclude="$OPENCLAW_DIR/workspace" \
+  --exclude=".openclaw/openclaw.json" \
+  --exclude=".openclaw/logs" \
+  --exclude=".openclaw/media" \
+  --exclude=".openclaw/workspace" \
   -C /home/openclaw .openclaw
 
 SIZE=$(du -sh "$ARCHIVE" | cut -f1)
@@ -363,6 +371,24 @@ sudo -u "$OPENCLAW_USER" \
   XDG_RUNTIME_DIR="/run/user/$OPENCLAW_UID" \
   DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$OPENCLAW_UID/bus" \
   systemctl --user enable --now openclaw-backup.timer
+
+# Run one backup now. Two reasons: it proves the S3 upload, the instance
+# profile, and the CloudWatch PutMetricData path work on this instance, and it
+# seeds the BackupSucceeded datapoint so the openclaw-backup-missing alarm
+# starts from real data instead of pacing a false positive until 03:00 UTC.
+# The run is non-fatal: a fresh instance profile can fail while IAM
+# permissions propagate, and a boot-time failure must not abort user_data.
+mkdir -p "$OPENCLAW_HOME/.openclaw"
+chown "$OPENCLAW_USER:$OPENCLAW_USER" "$OPENCLAW_HOME/.openclaw"
+if sudo -u "$OPENCLAW_USER" \
+  XDG_RUNTIME_DIR="/run/user/$OPENCLAW_UID" \
+  DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$OPENCLAW_UID/bus" \
+  systemctl --user start openclaw-backup.service; then
+  echo "==> Initial backup completed; the backup alarm starts from real data"
+else
+  echo "==> WARNING: initial backup failed — check 'journalctl --user -u openclaw-backup'"
+  echo "    The openclaw-backup-missing alarm fires if no backup succeeds within 26 hours."
+fi
 
 # ---------------------------------------------------------------------------
 # Done

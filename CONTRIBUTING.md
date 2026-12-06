@@ -17,15 +17,14 @@ Open a GitHub issue with:
 
    ```bash
    terraform fmt -check -recursive
-   (cd terraform && terraform init -backend=false && terraform validate)
-   (cd terraform/bootstrap && terraform init -backend=false && terraform validate)
-   (cd terraform && tflint)
-   (cd terraform/bootstrap && tflint)
+   (cd terraform && terraform init -backend=false && terraform validate && tflint --init && tflint)
+   (cd terraform/bootstrap && terraform init -backend=false && terraform validate && tflint --init && tflint)
    tfsec terraform
+   tfsec terraform/bootstrap
    shellcheck -s bash terraform/user_data.sh
    ```
 
-   These gates need no AWS credentials. The Terraform Lint workflow runs the same checks.
+   These gates need no AWS credentials. The Terraform Lint workflow runs fmt, tflint, tfsec, and shellcheck; the plan workflow adds `terraform validate` and needs the OIDC role.
 4. Commit the `.terraform.lock.hcl` files. Do not edit them by hand — `terraform init` writes them.
 5. Open a pull request with a clear description of what changed and why
 

@@ -5,8 +5,9 @@
 # SNS Topic for alerts
 # SSE via the AWS-managed SNS key — no extra key cost, no key policy to manage,
 # and message bodies are encrypted at rest. A CMK would add a fixed monthly key
-# cost for an alert topic (equivalent to AVD-AWS-0132; tfsec only resolves the
-# legacy check ID for this rule).
+# cost for an alert topic (tfsec reports this as AVD-AWS-0095 plus the
+# CMK check aws-sns-topic-encryption-use-cmk, which only resolves by its legacy
+# ID).
 #tfsec:ignore:aws-sns-topic-encryption-use-cmk
 resource "aws_sns_topic" "alerts" {
   name              = "${var.project_name}-alerts"
