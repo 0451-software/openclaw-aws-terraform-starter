@@ -114,6 +114,17 @@ AWS Security Group
     └── UFW            (host firewall)
 ```
 
+## Installed tooling
+
+The bootstrap script runs as root on first boot and installs:
+
+- Caddy (HTTPS reverse proxy) and fail2ban
+- OpenClaw, installed natively for the `openclaw` user, with a `openclaw.service` systemd unit
+- AWS CLI v2 and the CloudWatch Agent
+- `gh` (GitHub CLI), `op` (1Password CLI), and Terraform
+- An `openclaw-backup.timer` user timer that runs the S3 backup daily at 03:00 UTC
+- An empty `~/source` directory for repository clones
+
 ## Variables
 
 | Variable | Description | Default |
@@ -180,6 +191,21 @@ The bucket uses SSE-S3 (AES256) default encryption, blocks all public access, an
 **Monitor backup health.** The backup script publishes `BackupSucceeded=1` to the `OpenClaw/Backup` namespace with dimension `Deployment=<project_name>-<name_suffix>`. It publishes the metric only after a successful S3 upload. The alarm `openclaw-backup-missing` fires when that metric is absent for 26 consecutive hours. The alarm uses a 3600-second period and 26 evaluations, with `treat_missing_data=breaching`.
 
 The 26-hour window gives the daily job about a 2-hour margin past its 03:00 UTC run. If the timer dies or the script fails, the alarm fires about 26 hours after the last successful upload.
+
+## Monitoring
+
+The deployment creates these CloudWatch alarms. All of them notify the `${project_name}-alerts` SNS topic, which sends email to `budget_alert_email`. Alarm names use the `project_name` prefix, shown here as `openclaw`.
+
+| Alarm | Metric | Fires when |
+|-------|--------|------------|
+| `openclaw-disk-used-high` | `CWAgent` `disk_used_percent` (`path=/`) | Root disk is at or above 70% |
+| `openclaw-memory-high` | `CWAgent` `mem_used_percent` | Memory is at or above 80% for 15 minutes |
+| `openclaw-cpu-high` | `AWS/EC2` `CPUUtilization` | CPU is at or above 80% for 15 minutes |
+| `openclaw-network-in-anomaly` | `AWS/EC2` `NetworkIn` anomaly band | Inbound traffic stays above the 3-sigma band for 40 minutes |
+| `openclaw-network-out-anomaly` | `AWS/EC2` `NetworkOut` anomaly band | Outbound traffic stays above the 3-sigma band for 30 minutes |
+| `openclaw-backup-missing` | `OpenClaw/Backup` `BackupSucceeded` | No successful backup for 26 hours |
+
+An AWS Budget named `${project_name}-monthly` also sends an email at 80% forecast and at 100% actual spend.
 
 ## Root access
 

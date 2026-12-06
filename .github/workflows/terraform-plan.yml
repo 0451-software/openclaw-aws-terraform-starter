@@ -6,6 +6,7 @@ on:
     paths:
       - "terraform/**"
       - ".github/workflows/terraform-*.yml"
+      - ".github/workflows/_reusable-terraform-*.yml"
 
 permissions:
   contents: read

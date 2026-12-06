@@ -288,13 +288,10 @@ resource "aws_s3_bucket_public_access_block" "openclaw_backups" {
   restrict_public_buckets = true
 }
 
-# Per-bucket request metrics (billed per request). Kept for ad-hoc inspection of
-# NumberOfObjects/TotalSize; the backup alarm no longer depends on them because
-# they are daily storage metrics and cannot prove a backup succeeded.
-resource "aws_s3_bucket_metric" "openclaw_backups" {
-  bucket = aws_s3_bucket.openclaw_backups.id
-  name   = "EntireBucket"
-}
+# The former aws_s3_bucket_metric ("EntireBucket") is removed: nothing consumes
+# the per-bucket request metrics any more, the S3 storage metrics it enables are
+# daily aggregates that cannot prove a backup succeeded, and request metrics are
+# billed. Backup freshness is now reported by the custom BackupSucceeded metric.
 
 # ---------------------------------------------------------------------------
 # IAM role + instance profile for EC2 → S3 backup access

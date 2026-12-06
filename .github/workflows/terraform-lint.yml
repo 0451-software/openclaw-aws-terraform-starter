@@ -8,11 +8,13 @@ on:
     paths:
       - "terraform/**"
       - ".github/workflows/terraform-*.yml"
+      - ".github/workflows/_reusable-terraform-*.yml"
   push:
     branches: [main]
     paths:
       - "terraform/**"
       - ".github/workflows/terraform-*.yml"
+      - ".github/workflows/_reusable-terraform-*.yml"
 
 # No credentials needed: fmt / tflint / tfsec are static checks over the
 # source tree. Deliberately no `id-token: write` and no AWS secrets, so this

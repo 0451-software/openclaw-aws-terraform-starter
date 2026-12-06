@@ -15,20 +15,19 @@ Open a GitHub issue with:
 2. Make your changes — keep PRs focused on a single concern
 3. Run the local gates before you open a pull request:
 
-```bash
-terraform fmt -check -recursive
-(cd terraform && terraform init -backend=false && terraform validate)
-(cd terraform/bootstrap && terraform init -backend=false && terraform validate)
-(cd terraform && tflint)
-tfsec terraform
-shellcheck -s bash terraform/user_data.sh
-```
+   ```bash
+   terraform fmt -check -recursive
+   (cd terraform && terraform init -backend=false && terraform validate)
+   (cd terraform/bootstrap && terraform init -backend=false && terraform validate)
+   (cd terraform && tflint)
+   (cd terraform/bootstrap && tflint)
+   tfsec terraform
+   shellcheck -s bash terraform/user_data.sh
+   ```
 
-These gates need no AWS credentials. The Terraform Lint workflow runs the same checks.
-
-Commit the `.terraform.lock.hcl` files. Do not edit them by hand — `terraform init` writes them.
-
-4. Open a pull request with a clear description of what changed and why
+   These gates need no AWS credentials. The Terraform Lint workflow runs the same checks.
+4. Commit the `.terraform.lock.hcl` files. Do not edit them by hand — `terraform init` writes them.
+5. Open a pull request with a clear description of what changed and why
 
 ## What's in scope
 
