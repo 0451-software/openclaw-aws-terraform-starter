@@ -4,6 +4,11 @@
 #           gh CLI, 1Password CLI (op), Terraform
 # Hardens: SSH (key-only, no root), UFW (22/80/443), fail2ban (sshd)
 
+# bash is a Terraform templatefile template: domain, region, deployment,
+# project_name and name_suffix are substituted by Terraform at render time, so
+# they are not shell assignments and SC2154 does not apply.
+# shellcheck disable=SC2154
+
 set -euo pipefail
 exec > >(tee /var/log/user-data.log) 2>&1
 
@@ -157,10 +162,20 @@ systemctl enable openclaw
 systemctl start openclaw
 
 # ---------------------------------------------------------------------------
-# 9. Remove passwordless sudo (no longer needed after install)
+# 9. Replace the installer's blanket NOPASSWD sudo with a scoped rule
 # ---------------------------------------------------------------------------
-echo "==> Removing passwordless sudo"
+echo "==> Scoping passwordless sudo"
+# The OpenClaw installer needs full NOPASSWD sudo, so drop that file once the
+# install is complete.
 rm -f /etc/sudoers.d/openclaw
+# README troubleshooting relies on exactly these commands (restart/status of
+# openclaw and caddy, plus openclaw logs). Anything broader — package installs,
+# editing units, reading other logs — requires SSM or the AWS console. Do not
+# add wildcards here: that would restore the blanket rule we just removed.
+cat > /etc/sudoers.d/openclaw-ops <<'SUDOERS_OPS'
+openclaw ALL=(root) NOPASSWD: /usr/bin/systemctl restart openclaw, /usr/bin/systemctl status openclaw, /usr/bin/systemctl restart caddy, /usr/bin/systemctl status caddy, /usr/bin/journalctl -u openclaw
+SUDOERS_OPS
+chmod 440 /etc/sudoers.d/openclaw-ops
 
 # ---------------------------------------------------------------------------
 # 10. Developer tooling (gh CLI, op CLI, terraform, source dir)
@@ -293,6 +308,11 @@ SIZE=$(du -sh "$ARCHIVE" | cut -f1)
 echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Archive: $ARCHIVE ($SIZE)"
 
 aws s3 cp "$ARCHIVE" "s3://$${BACKUP_BUCKET}/$${BACKUP_PREFIX}/$${TIMESTAMP}.tar.gz"
+
+# Publish the success metric only after the upload succeeded — it drives the
+# openclaw-backup-missing alarm (OpenClaw/Backup namespace). region and
+# deployment are filled in by Terraform when this script is rendered.
+aws cloudwatch put-metric-data --region "${region}" --namespace OpenClaw/Backup --metric-name BackupSucceeded --value 1 --dimensions Deployment="${deployment}"
 
 rm -f "$ARCHIVE"
 echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Backup complete → s3://$${BACKUP_BUCKET}/$${BACKUP_PREFIX}/$${TIMESTAMP}.tar.gz"

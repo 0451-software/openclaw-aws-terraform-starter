@@ -43,6 +43,11 @@ variable "project_name" {
 variable "name_suffix" {
   description = "Short unique suffix to avoid S3 bucket name collisions (e.g. your initials + 2 digits: 'gs08')"
   type        = string
+  validation {
+    # S3 bucket naming rules: lowercase letters, digits, hyphens; 3-30 chars.
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$", var.name_suffix))
+    error_message = "name_suffix must follow S3 bucket naming rules: lowercase letters, digits, and hyphens only, 3-30 characters, starting and ending with a letter or digit."
+  }
 }
 
 variable "budget_alert_email" {
@@ -54,10 +59,19 @@ variable "budget_limit_usd" {
   description = "Monthly budget threshold in USD — alert fires when forecasted cost exceeds this"
   type        = number
   default     = 25
+  validation {
+    condition     = var.budget_limit_usd > 0
+    error_message = "budget_limit_usd must be greater than 0."
+  }
 }
 
 variable "openclaw_ssh_public_key" {
-  description = "Public key content for the openclaw-ssh key pair. Set this in your tfvars file with the content of your ~/.ssh/openclaw-ssh.pub file."
+  description = "Optional public key for an extra openclaw-ssh key pair; SSH is granted by key_name. Accepts ssh-rsa, ssh-ed25519, or ecdsa-sha2-nistp256 keys."
   type        = string
+  default     = ""
   sensitive   = true
+  validation {
+    condition     = var.openclaw_ssh_public_key == "" || can(regex("^(ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp256) ", var.openclaw_ssh_public_key))
+    error_message = "openclaw_ssh_public_key must be empty or a valid SSH public key beginning with ssh-rsa, ssh-ed25519, or ecdsa-sha2-nistp256."
+  }
 }
