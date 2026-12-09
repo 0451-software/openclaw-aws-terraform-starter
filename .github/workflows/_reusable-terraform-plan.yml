@@ -149,7 +149,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v6
@@ -302,7 +302,7 @@ jobs:
         # the event name so selftest runs do not produce a missing-
         # number error from the GitHub API; production plan runs on
         # PRs always have an issue number.
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         with:
           script: |
             const init     = '${{ steps.init.outcome }}';
