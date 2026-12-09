@@ -27,3 +27,8 @@ output "alerts_sns_topic_arn" {
   description = "SNS topic ARN for CloudWatch alerts"
   value       = aws_sns_topic.alerts.arn
 }
+
+output "backup_bucket_name" {
+  description = "S3 bucket that holds OpenClaw backups"
+  value       = aws_s3_bucket.openclaw_backups.id
+}

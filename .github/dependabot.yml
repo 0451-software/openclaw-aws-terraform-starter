@@ -6,7 +6,14 @@ updates:
       interval: "weekly"
     labels:
       - "dependencies"
-    open-pull-request-limit: 10
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "deps(actions)"
+    # Weekly action bumps land as a single PR instead of one PR per action.
+    groups:
+      github-actions:
+        patterns:
+          - "*"
 
   - package-ecosystem: "terraform"
     directory: "/terraform"
@@ -14,5 +21,17 @@ updates:
       interval: "weekly"
     labels:
       - "dependencies"
-    open-pull-request-limit: 5
-    versioning-strategy: "increase"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(terraform)"
+
+  # The bootstrap root is a second module with its own committed lock file.
+  - package-ecosystem: "terraform"
+    directory: "/terraform/bootstrap"
+    schedule:
+      interval: "weekly"
+    labels:
+      - "dependencies"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(terraform-bootstrap)"

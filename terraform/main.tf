@@ -55,6 +55,18 @@ data "aws_subnets" "default" {
     name   = "vpc-id"
     values = [data.aws_vpc.default.id]
   }
+
+  # Only usable subnets, and only the default-tier subnet of each AZ, so the
+  # instance never lands in a private-only or non-default subnet.
+  filter {
+    name   = "state"
+    values = ["available"]
+  }
+
+  filter {
+    name   = "default-for-az"
+    values = ["true"]
+  }
 }
 
 # ---------------------------------------------------------------------------
@@ -74,7 +86,8 @@ resource "aws_security_group" "openclaw" {
     cidr_blocks = [var.my_ip]
   }
 
-  # HTTP — needed for ACME challenge redirect
+  # HTTP — needed for the ACME HTTP-01 challenge; Caddy redirects to HTTPS.
+  #tfsec:ignore:AVD-AWS-0107
   ingress {
     description = "HTTP (ACME redirect)"
     from_port   = 80
@@ -92,6 +105,8 @@ resource "aws_security_group" "openclaw" {
     cidr_blocks = [var.my_ip]
   }
 
+  # The instance must reach package mirrors, ACME, and the OpenClaw API.
+  #tfsec:ignore:AVD-AWS-0104
   egress {
     description = "All outbound"
     from_port   = 0
@@ -122,6 +137,8 @@ resource "aws_instance" "openclaw" {
     domain       = var.domain
     project_name = var.project_name
     name_suffix  = var.name_suffix
+    region       = var.region
+    deployment   = "${var.project_name}-${var.name_suffix}"
   })
 
   root_block_device {
@@ -132,7 +149,9 @@ resource "aws_instance" "openclaw" {
   }
 
   metadata_options {
-    http_tokens = "required" # IMDSv2 only
+    http_tokens                 = "required" # IMDSv2 only
+    http_endpoint               = "enabled"
+    http_put_response_hop_limit = 1 # hop limit 1 blocks IMDS access from containers
   }
 
   tags = {
@@ -200,6 +219,9 @@ resource "aws_budgets_budget" "openclaw_monthly" {
 # ---------------------------------------------------------------------------
 # S3 backup bucket
 # ---------------------------------------------------------------------------
+# Access logging needs a second bucket plus its storage and request charges;
+# CloudTrail data events are the opt-in audit path for this starter.
+#tfsec:ignore:AVD-AWS-0089
 resource "aws_s3_bucket" "openclaw_backups" {
   bucket = "${var.project_name}-backups-${var.name_suffix}"
 
@@ -216,6 +238,29 @@ resource "aws_s3_bucket_versioning" "openclaw_backups" {
   }
 }
 
+# CMK would add a fixed monthly KMS key cost for a single-tenant backup
+# bucket; SSE-S3 (AES256) uses the AWS-managed key.
+#tfsec:ignore:AVD-AWS-0132
+resource "aws_s3_bucket_server_side_encryption_configuration" "openclaw_backups" {
+  bucket = aws_s3_bucket.openclaw_backups.id
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+    bucket_key_enabled = true
+  }
+}
+
+# Block ACLs entirely — the bucket is owned and accessed only by this account.
+resource "aws_s3_bucket_ownership_controls" "openclaw_backups" {
+  bucket = aws_s3_bucket.openclaw_backups.id
+
+  rule {
+    object_ownership = "BucketOwnerEnforced"
+  }
+}
+
 resource "aws_s3_bucket_lifecycle_configuration" "openclaw_backups" {
   bucket = aws_s3_bucket.openclaw_backups.id
 
@@ -225,6 +270,12 @@ resource "aws_s3_bucket_lifecycle_configuration" "openclaw_backups" {
     filter {}
     expiration {
       days = 30
+    }
+    # Versioning is enabled, so every overwrite leaves a noncurrent version
+    # behind. Without this rule those versions accumulate forever at full
+    # storage cost — expire them on the same 30-day clock.
+    noncurrent_version_expiration {
+      noncurrent_days = 30
     }
   }
 }
@@ -237,11 +288,10 @@ resource "aws_s3_bucket_public_access_block" "openclaw_backups" {
   restrict_public_buckets = true
 }
 
-# CloudWatch metrics for backup monitoring — enables NumberOfObjects and TotalSize metrics
-resource "aws_s3_bucket_metric" "openclaw_backups" {
-  bucket = aws_s3_bucket.openclaw_backups.id
-  name   = "EntireBucket"
-}
+# The former aws_s3_bucket_metric ("EntireBucket") is removed: nothing consumes
+# the per-bucket request metrics any more, the S3 storage metrics it enables are
+# daily aggregates that cannot prove a backup succeeded, and request metrics are
+# billed. Backup freshness is now reported by the custom BackupSucceeded metric.
 
 # ---------------------------------------------------------------------------
 # IAM role + instance profile for EC2 → S3 backup access
@@ -268,20 +318,31 @@ resource "aws_iam_role_policy" "openclaw_backups" {
   name = "${var.project_name}-s3-backups"
   role = aws_iam_role.openclaw_ec2.id
 
+  # tfsec has no per-statement ignore, so this suppresses AVD-AWS-0057 for the
+  # whole document: the only wildcarded resource is <bucket>/*, which object
+  # actions require, and the bucket is a dedicated per-deployment backup bucket.
+  #tfsec:ignore:AVD-AWS-0057
   policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [{
-      Effect = "Allow"
-      Action = [
-        "s3:PutObject",
-        "s3:GetObject",
-        "s3:ListBucket"
-      ]
-      Resource = [
-        aws_s3_bucket.openclaw_backups.arn,
-        "${aws_s3_bucket.openclaw_backups.arn}/*"
-      ]
-    }]
+    Statement = [
+      {
+        # Bucket-level action — the bucket ARN is the only valid resource.
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = aws_s3_bucket.openclaw_backups.arn
+      },
+      {
+        # Object-level actions — the /* suffix is required to address objects,
+        # which the wildcard rule cannot express any other way. Scope is a
+        # dedicated per-deployment backup bucket, not shared storage.
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject",
+          "s3:GetObject"
+        ]
+        Resource = "${aws_s3_bucket.openclaw_backups.arn}/*"
+      }
+    ]
   })
 }
 
@@ -314,13 +375,24 @@ resource "aws_iam_instance_profile" "openclaw_ec2" {
 }
 
 # ---------------------------------------------------------------------------
-# SSH Key Pair — imported from existing key
+# SSH Key Pair — optional extra key
 # ---------------------------------------------------------------------------
 
-# The openclaw-ssh key pair is imported from an existing key.
-# Set the openclaw_ssh_public_key variable in your tfvars file with the
-# content of your public key file (e.g., ~/.ssh/openclaw-ssh.pub)
+# The resource gained `count`, which changes its address to openclaw_ssh[0].
+# Without this block an existing deployment would plan a destroy+create of a
+# region-unique key pair; with it, Terraform re-addresses the resource in state.
+moved {
+  from = aws_key_pair.openclaw_ssh
+  to   = aws_key_pair.openclaw_ssh[0]
+}
+
+# Optional extra key pair, imported from an existing key when
+# openclaw_ssh_public_key is set in your tfvars file (content of your public key
+# file, e.g. ~/.ssh/openclaw-ssh.pub). `key_name` — the instance key pair — is
+# what actually grants SSH, so this resource is only created when a public key
+# is supplied and plans still run in CI where no key is configured.
 resource "aws_key_pair" "openclaw_ssh" {
+  count      = var.openclaw_ssh_public_key == "" ? 0 : 1
   key_name   = "openclaw-ssh"
   public_key = var.openclaw_ssh_public_key
 

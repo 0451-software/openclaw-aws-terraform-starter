@@ -1,0 +1,52 @@
+name: Terraform Lint
+
+# Lint gate for the Terraform roots. Runs on PRs (cheap feedback) and on
+# pushes to main (so a post-merge regression is caught on the default branch).
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform-*.yml"
+      - ".github/workflows/_reusable-terraform-*.yml"
+  push:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - ".github/workflows/terraform-*.yml"
+      - ".github/workflows/_reusable-terraform-*.yml"
+
+# No credentials needed: fmt / tflint / tfsec are static checks over the
+# source tree. Deliberately no `id-token: write` and no AWS secrets, so this
+# workflow cannot mint cloud credentials even if a PR is malicious.
+permissions:
+  contents: read
+
+# Supersede in-flight runs for the same ref. This has to live on the caller:
+# a reusable workflow cannot declare `concurrency` for its callers.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    uses: ./.github/workflows/_reusable-terraform-lint.yml
+    with:
+      working_directory: terraform
+
+  lint-bootstrap:
+    uses: ./.github/workflows/_reusable-terraform-lint.yml
+    with:
+      working_directory: terraform/bootstrap
+
+  # terraform/user_data.sh is a shell script templated by templatefile();
+  # parse it as bash so shellcheck can catch real shell bugs without needing
+  # the template variables to be defined.
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install shellcheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+      - name: shellcheck
+        run: shellcheck -s bash terraform/user_data.sh

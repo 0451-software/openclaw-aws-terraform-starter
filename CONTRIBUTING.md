@@ -13,8 +13,20 @@ Open a GitHub issue with:
 
 1. Fork the repo and create a branch from `main`
 2. Make your changes — keep PRs focused on a single concern
-3. Test your changes (`terraform validate`, `terraform plan`)
-4. Open a pull request with a clear description of what changed and why
+3. Run the local gates before you open a pull request:
+
+   ```bash
+   terraform fmt -check -recursive
+   (cd terraform && terraform init -backend=false && terraform validate && tflint --init && tflint)
+   (cd terraform/bootstrap && terraform init -backend=false && terraform validate && tflint --init && tflint)
+   tfsec terraform
+   tfsec terraform/bootstrap
+   shellcheck -s bash terraform/user_data.sh
+   ```
+
+   These gates need no AWS credentials. The Terraform Lint workflow runs fmt, tflint, tfsec, and shellcheck; the plan workflow adds `terraform validate` and needs the OIDC role.
+4. Commit the `.terraform.lock.hcl` files. Do not edit them by hand — `terraform init` writes them.
+5. Open a pull request with a clear description of what changed and why
 
 ## What's in scope
 

@@ -4,6 +4,11 @@
 #           gh CLI, 1Password CLI (op), Terraform
 # Hardens: SSH (key-only, no root), UFW (22/80/443), fail2ban (sshd)
 
+# bash is a Terraform templatefile template: domain, region, deployment,
+# project_name and name_suffix are substituted by Terraform at render time, so
+# they are not shell assignments and SC2154 does not apply.
+# shellcheck disable=SC2154
+
 set -euo pipefail
 exec > >(tee /var/log/user-data.log) 2>&1
 
@@ -28,7 +33,10 @@ echo "==> Creating $OPENCLAW_USER user"
 if ! id "$OPENCLAW_USER" &>/dev/null; then
   useradd -m -s /bin/bash "$OPENCLAW_USER"
 fi
-usermod -aG sudo "$OPENCLAW_USER"
+# No `usermod -aG sudo`: the account must not be in the sudo group, because
+# %sudo is granted ALL in the stock sudoers file. The installer gets its root
+# rights from the scoped NOPASSWD file below, which step 9 replaces with an
+# allowlist of the operational commands.
 # Grant passwordless sudo so the openclaw installer can run sudo without a TTY
 echo "$OPENCLAW_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/openclaw
 chmod 440 /etc/sudoers.d/openclaw
@@ -157,10 +165,20 @@ systemctl enable openclaw
 systemctl start openclaw
 
 # ---------------------------------------------------------------------------
-# 9. Remove passwordless sudo (no longer needed after install)
+# 9. Replace the installer's blanket NOPASSWD sudo with a scoped rule
 # ---------------------------------------------------------------------------
-echo "==> Removing passwordless sudo"
+echo "==> Scoping passwordless sudo"
+# The OpenClaw installer needs full NOPASSWD sudo, so drop that file once the
+# install is complete.
 rm -f /etc/sudoers.d/openclaw
+# README troubleshooting relies on exactly these commands (restart/status of
+# openclaw and caddy, plus openclaw logs). Anything broader — package installs,
+# editing units, reading other logs — requires SSM or the AWS console. Do not
+# add wildcards here: that would restore the blanket rule we just removed.
+cat > /etc/sudoers.d/openclaw-ops <<'SUDOERS_OPS'
+openclaw ALL=(root) NOPASSWD: /usr/bin/systemctl restart openclaw, /usr/bin/systemctl status openclaw, /usr/bin/systemctl restart caddy, /usr/bin/systemctl status caddy, /usr/bin/journalctl -u openclaw
+SUDOERS_OPS
+chmod 440 /etc/sudoers.d/openclaw-ops
 
 # ---------------------------------------------------------------------------
 # 10. Developer tooling (gh CLI, op CLI, terraform, source dir)
@@ -239,7 +257,8 @@ cat > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<'CW_CO
         "measurement": ["disk_used_percent"],
         "metrics_collection_interval": 60,
         "resources": ["/"],
-        "ignore_file_system_types": ["sysfs", "devtmpfs"]
+        "ignore_file_system_types": ["sysfs", "devtmpfs"],
+        "drop_device": true
       },
       "mem": {
         "measurement": ["mem_used_percent"],
@@ -271,6 +290,10 @@ cat > "$OPENCLAW_HOME/bin/openclaw-backup.sh" <<'BACKUP_SCRIPT'
 # openclaw-backup.sh — back up OpenClaw config to S3
 # Auth via EC2 IAM instance profile (no keys needed)
 # Excludes: openclaw.json (secrets), logs/, media/, workspace/ (git-tracked)
+# Exclude patterns match the archive MEMBER names, not the absolute source
+# paths, because -C makes the members relative to /home/openclaw. An absolute
+# pattern such as /home/openclaw/.openclaw/openclaw.json matches nothing and
+# silently uploads the secrets file.
 
 set -euo pipefail
 
@@ -283,16 +306,21 @@ ARCHIVE="/tmp/openclaw-backup-$${TIMESTAMP}.tar.gz"
 echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Starting OpenClaw backup..."
 
 tar -czf "$ARCHIVE" \
-  --exclude="$OPENCLAW_DIR/openclaw.json" \
-  --exclude="$OPENCLAW_DIR/logs" \
-  --exclude="$OPENCLAW_DIR/media" \
-  --exclude="$OPENCLAW_DIR/workspace" \
+  --exclude=".openclaw/openclaw.json" \
+  --exclude=".openclaw/logs" \
+  --exclude=".openclaw/media" \
+  --exclude=".openclaw/workspace" \
   -C /home/openclaw .openclaw
 
 SIZE=$(du -sh "$ARCHIVE" | cut -f1)
 echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Archive: $ARCHIVE ($SIZE)"
 
 aws s3 cp "$ARCHIVE" "s3://$${BACKUP_BUCKET}/$${BACKUP_PREFIX}/$${TIMESTAMP}.tar.gz"
+
+# Publish the success metric only after the upload succeeded — it drives the
+# openclaw-backup-missing alarm (OpenClaw/Backup namespace). region and
+# deployment are filled in by Terraform when this script is rendered.
+aws cloudwatch put-metric-data --region "${region}" --namespace OpenClaw/Backup --metric-name BackupSucceeded --value 1 --dimensions Deployment="${deployment}"
 
 rm -f "$ARCHIVE"
 echo "[$(date -u +"%Y-%m-%dT%H:%M:%SZ")] Backup complete → s3://$${BACKUP_BUCKET}/$${BACKUP_PREFIX}/$${TIMESTAMP}.tar.gz"
@@ -343,6 +371,24 @@ sudo -u "$OPENCLAW_USER" \
   XDG_RUNTIME_DIR="/run/user/$OPENCLAW_UID" \
   DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$OPENCLAW_UID/bus" \
   systemctl --user enable --now openclaw-backup.timer
+
+# Run one backup now. Two reasons: it proves the S3 upload, the instance
+# profile, and the CloudWatch PutMetricData path work on this instance, and it
+# seeds the BackupSucceeded datapoint so the openclaw-backup-missing alarm
+# starts from real data instead of pacing a false positive until 03:00 UTC.
+# The run is non-fatal: a fresh instance profile can fail while IAM
+# permissions propagate, and a boot-time failure must not abort user_data.
+mkdir -p "$OPENCLAW_HOME/.openclaw"
+chown "$OPENCLAW_USER:$OPENCLAW_USER" "$OPENCLAW_HOME/.openclaw"
+if sudo -u "$OPENCLAW_USER" \
+  XDG_RUNTIME_DIR="/run/user/$OPENCLAW_UID" \
+  DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$OPENCLAW_UID/bus" \
+  systemctl --user start openclaw-backup.service; then
+  echo "==> Initial backup completed; the backup alarm starts from real data"
+else
+  echo "==> WARNING: initial backup failed — check 'journalctl --user -u openclaw-backup'"
+  echo "    The openclaw-backup-missing alarm fires if no backup succeeds within 26 hours."
+fi
 
 # ---------------------------------------------------------------------------
 # Done
