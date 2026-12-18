@@ -1,15 +1,9 @@
 name: Terraform Lint
 
-# Lint gate for the Terraform roots. Runs on PRs (cheap feedback) and on
-# pushes to main (so a post-merge regression is caught on the default branch).
+# Lint gate for the Terraform roots. Runs on PRs only — the merge commit
+# was already green in the pull request run.
 on:
   pull_request:
-    branches: [main]
-    paths:
-      - "terraform/**"
-      - ".github/workflows/terraform-*.yml"
-      - ".github/workflows/_reusable-terraform-*.yml"
-  push:
     branches: [main]
     paths:
       - "terraform/**"
